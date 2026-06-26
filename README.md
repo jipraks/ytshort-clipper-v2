@@ -6,10 +6,15 @@ A desktop app that automatically creates short-form video content (Shorts, Reels
 
 ## Features
 
-- AI-powered highlight detection from video transcripts (OpenAI / compatible LLMs)
+- AI-powered highlight detection from the video's subtitle transcript (OpenAI / compatible LLMs)
 - Smart 9:16 portrait conversion with face tracking (MediaPipe)
-- Optional TTS hook text overlays, whisper captions, logo/credit watermarks
-- Upload directly to Repliz social media platform
+- Word-by-word captions burned from the YouTube original subtitle track — no transcription API required
+- Optional hook text overlays and logo/credit watermarks
+- Direct upload to the Repliz social media platform
+
+> A single AI provider is configured once (in **AI Models**) and shared by both
+> highlight detection and title generation. YouTube cookies (`cookies.txt`) are
+> uploaded in-app and required for yt-dlp to fetch subtitles and video.
 
 ## Prerequisites
 
@@ -43,9 +48,14 @@ npm run tauri dev    # Start Tauri dev window
 ## Release Build
 
 ```bash
-# Build sidecar first, then full Tauri installer
-npm run build:sidecar
-npm run tauri build
+# One command: sidecar → frontend → Tauri build → assemble portable zips
+npm run release
 ```
 
-Output: `src-tauri/target/release/bundle/`
+This produces two zips in `src-tauri/target/release/bundle/`:
+
+- `YTShortClipperV2_<version>_x64_portable.zip` — full bundle for new users
+- `YTShortClipperV2_<version>_x64_update.zip` — app + sidecar only, for existing users
+
+See [BUILD_GUIDE.md](BUILD_GUIDE.md) for the full release flow, version bumping
+(4 files), and the build-only-what-changed shortcuts.
