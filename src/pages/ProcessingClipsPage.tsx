@@ -4,7 +4,7 @@ import { ArrowLeft, CheckCircle2, Loader2, Copy, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
-import { processClips } from "@/hooks/processClips";
+import { processClips, type ProcessOptions } from "@/hooks/processClips";
 import { useConfigStore } from "@/stores/configStore";
 import { formatLogTime } from "@/utils/format";
 
@@ -12,7 +12,7 @@ interface ClipProcessingState {
   url: string;
   highlights: unknown[];
   sessionDir: string;
-  options: { addCaptions: boolean; addHook: boolean; addWatermark: boolean; addCreditWatermark: boolean };
+  options: ProcessOptions;
 }
 
 export function ProcessingClipsPage() {

@@ -1,4 +1,9 @@
-"""Convert landscape video to portrait (9:16) using MediaPipe Face Landmarker (Tasks API)."""
+"""Convert landscape video to portrait (9:16).
+
+Two modes:
+  * ``convert_to_portrait``           – face-tracked dynamic crop (MediaPipe)
+  * ``convert_to_portrait_centered``  – static center crop, no face detection
+"""
 
 import subprocess
 import sys
@@ -216,3 +221,111 @@ def _encode_with_positions(input_path, output_path, positions, crop_w, crop_h, f
         audio_path.unlink()
 
     log(f"Encoded {frame_idx} frames -> {output_path}")
+
+
+# ---------------------------------------------------------------------------
+# Centered mode — no face tracking, single-pass ffmpeg
+# ---------------------------------------------------------------------------
+
+
+def convert_to_portrait_centered(
+    input_path: str,
+    output_path: str,
+    background: str = "black",
+    log: LogFn | None = None,
+) -> str:
+    """Convert landscape video to 9:16 portrait with the source centered.
+
+    No MediaPipe, no OpenCV frame loop — a single ffmpeg pass that scales the
+    16:9 source to fit within 1080x1920 and pads the vertical space.
+
+    ``background``:
+      * "black"   – solid black bars (fastest)
+      * "blurred" – stretched + blurred copy of the source behind the video
+    """
+    log = log or (lambda m: None)
+    log(f"Converting to portrait (centered, bg={background}) — single-pass ffmpeg...")
+
+    ffmpeg_path = get_ffmpeg_path()
+
+    # Probe source duration for progress reporting
+    cap = cv2.VideoCapture(input_path)
+    if not cap.isOpened():
+        raise RuntimeError(f"Cannot open video: {input_path}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    duration = total_frames / fps if fps > 0 else 0.0
+    cap.release()
+    log(f"Source: {fps:.1f}fps, {total_frames} frames, {duration:.1f}s")
+
+    # Build filtergraph
+    if background == "blurred":
+        vf = (
+            "[0:v]split=2[bg][fg];"
+            "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,gblur=sigma=20[bgblur];"
+            "[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fgfit];"
+            "[bgblur][fgfit]overlay=(W-w)/2:(H-h)/2[v]"
+        )
+        filter_flags = ["-filter_complex", vf, "-map", "[v]", "-map", "0:a?"]
+    else:
+        vf = (
+            "scale=1080:1920:force_original_aspect_ratio=decrease,"
+            "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black"
+        )
+        filter_flags = ["-vf", vf]
+
+    # Pick encoder — prefer GPU hardware encoder when available
+    from .gpu import detect_gpu
+    gpu_info = detect_gpu()
+    enc = gpu_info.get("encoder", {})
+    enc_name = enc.get("name") if enc.get("available") else None
+    enc_preset = enc.get("preset")
+
+    if enc_name:
+        log(f"Using GPU encoder: {enc_name} (preset={enc_preset}) — {gpu_info['gpu']['name']}")
+        video_enc = ["-c:v", enc_name]
+        if enc_preset:
+            video_enc += ["-preset", enc_preset]
+        if enc_name == "h264_nvenc":
+            video_enc += ["-rc", "vbr", "-cq", "23"]
+    else:
+        log(f"Using CPU encoder: libx264 ({enc.get('reason', 'No GPU detected')})")
+        video_enc = ["-c:v", "libx264", "-preset", "fast", "-crf", "18"]
+
+    cmd = [
+        ffmpeg_path, "-y", "-nostats", "-i", input_path,
+        *filter_flags,
+        *video_enc,
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "+faststart",
+        "-progress", "pipe:2",
+        output_path,
+    ]
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        creationflags=_SUBPROCESS_FLAGS,
+        text=True,
+    )
+
+    last_pct = -1
+    assert proc.stderr is not None
+    for line in proc.stderr:
+        line = line.strip()
+        if line.startswith("out_time_us=") and duration > 0:
+            cur = int(line.split("=", 1)[1]) / 1_000_000
+            pct = min(99, int(cur / duration * 100))
+            if pct > last_pct and pct % 10 == 0:
+                last_pct = pct
+                log(f"Encoding centered: {pct}%")
+
+    proc.wait()
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg encoding failed (exit code {proc.returncode})")
+
+    log(f"Centered portrait conversion complete: {output_path}")
+    return output_path

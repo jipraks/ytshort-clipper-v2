@@ -1,10 +1,15 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
 
+export type ReframeMode = "face" | "centered";
+export type CenteredBackground = "black" | "blurred";
+
 export interface ProcessOptions {
   addCaptions: boolean;
   addHook: boolean;
   addWatermark: boolean;
   addCreditWatermark: boolean;
+  reframeMode: ReframeMode;
+  centeredBackground: CenteredBackground;
 }
 
 export type ProcessClipsEvent = { type: "log"; message: string };

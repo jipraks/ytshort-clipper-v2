@@ -233,12 +233,12 @@ export function CreatePage() {
                 captionOrigCode ? (
                   <p className="flex items-center gap-1.5 text-xs text-[var(--color-success)]">
                     <Captions className="w-3.5 h-3.5 shrink-0" />
-                    Subtitle asli tersedia ({captionOrigCode}) â€” clip akan diberi caption per kata
+                    Original subtitle available ({captionOrigCode}) — clips will get word-by-word captions
                   </p>
                 ) : (
                   <p className="flex items-center gap-1.5 text-xs text-[var(--color-warning)]">
                     <CaptionsOff className="w-3.5 h-3.5 shrink-0" />
-                    Tidak ada subtitle asli â€” clip dibuat tanpa caption
+                    No original subtitle — clips will be created without captions
                   </p>
                 )
               )}

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .video_processor import download_video_section
-from .portrait import convert_to_portrait
+from .portrait import convert_to_portrait, convert_to_portrait_centered
 from .hook_generator import generate_hook
 from .caption_generator import generate_captions_from_words
 from .srt_parser import parse_timestamp
@@ -52,8 +52,12 @@ def _words_for_clip(
     return sliced
 
 
-def _run_portrait(input_path: str, output_path: str, log: LogFn) -> str:
-    """Run portrait conversion directly using the bundled mediapipe/cv2."""
+def _run_portrait(input_path: str, output_path: str, options: dict[str, Any], log: LogFn) -> str:
+    """Run portrait conversion — face-tracked or centered, based on reframeMode."""
+    reframe_mode = options.get("reframeMode", "face")
+    if reframe_mode == "centered":
+        background = options.get("centeredBackground", "black")
+        return convert_to_portrait_centered(input_path, output_path, background=background, log=log)
     return convert_to_portrait(input_path, output_path, log)
 
 
@@ -125,7 +129,7 @@ def process_selected_highlights(
 
         # Step 2: Portrait conversion
         portrait_path = str(temp_dir / f"portrait_{i:03d}.mp4")
-        video_path = _run_portrait(video_path, portrait_path, log)
+        video_path = _run_portrait(video_path, portrait_path, options, log)
         log(f"[{i}/{total}] Portrait conversion complete")
 
         # Step 3: Hook generation (text overlay on the opening seconds)
