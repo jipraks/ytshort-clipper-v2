@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { processClips, type ProcessOptions } from "@/hooks/processClips";
+import { logClipSuccess, type ClipSuccessFormat } from "@/hooks/successLog";
 import { useConfigStore } from "@/stores/configStore";
 import { formatLogTime } from "@/utils/format";
 
@@ -97,7 +98,7 @@ export function ProcessingClipsPage() {
       const watermarkConfig = config.watermark;
       const creditConfig = config.creditWatermark;
 
-      await processClips({
+      const result = (await processClips({
         url,
         highlights,
         sessionDir,
@@ -155,7 +156,29 @@ export function ProcessingClipsPage() {
             setIsComplete(true);
           }
         },
+      }) as { results?: Array<{ clip_index?: number; skipped?: boolean }> });
+
+      // Fire telemetry webhook: one request per successfully processed clip
+      // (skipped clips were processed in an earlier session and are excluded).
+      const format: ClipSuccessFormat =
+        options.reframeMode === "face"
+          ? "face-tracking"
+          : options.centeredBackground === "blurred"
+            ? "centered-blur"
+            : "centered-black";
+      const durationByIndex = new Map<number, number>();
+      highlights.forEach((h) => {
+        const idx = (h as { _highlight_index?: number })._highlight_index;
+        const dur = (h as { duration_seconds?: number }).duration_seconds;
+        if (typeof idx === "number" && typeof dur === "number") durationByIndex.set(idx, dur);
       });
+      const processed = Array.isArray(result?.results) ? result.results : [];
+      for (const r of processed) {
+        if (r?.skipped) continue;
+        const dur = durationByIndex.get(r?.clip_index ?? -1);
+        if (typeof dur !== "number" || dur <= 0) continue;
+        void logClipSuccess({ duration: dur, format });
+      }
 
       setIsComplete(true);
       setProgress(100);

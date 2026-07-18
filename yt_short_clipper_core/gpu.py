@@ -126,6 +126,51 @@ def _available_encoders(ffmpeg_path: str) -> list[str]:
     return encoders
 
 
+def _probe_encoder(ffmpeg_path: str, encoder_name: str, timeout: int = 20) -> tuple[bool, str | None]:
+    """Actually try encoding one tiny frame with the given hardware encoder.
+
+    Many GPU/video-controller WMI entries exist alongside an inactive or
+    incompatible device (e.g. NVIDIA Optimus laptops with a primary Intel
+    iGPU, or old Maxwell mobile parts whose NVENC isn't supported by modern
+    FFmpeg builds). The `ffmpeg -encoders` list only confirms the encoder was
+    compiled *into* FFmpeg — not that it can actually initialise on this GPU
+    at runtime. Running a single-frame encode is the only reliable check.
+
+    Returns (ok, error_snippet).
+    """
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+        out_path = tf.name
+    try:
+        result = subprocess.run(
+            [
+                ffmpeg_path, "-y", "-hide_banner", "-f", "lavfi",
+                "-i", "color=black:s=64x64:d=0.04",
+                "-frames:v", "1",
+                "-c:v", encoder_name,
+                out_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            creationflags=SUBPROCESS_FLAGS,
+        )
+        if result.returncode == 0:
+            return True, None
+        snippet = (result.stderr or "").strip().splitlines()
+        snippet_str = "\n".join(snippet[-8:]) if snippet else f"exit code {result.returncode}"
+        return False, snippet_str
+    except (subprocess.TimeoutExpired, OSError, FileNotFoundError) as e:
+        return False, str(e)
+    finally:
+        try:
+            import os as _os
+            _os.unlink(out_path)
+        except OSError:
+            pass
+
+
 def detect_gpu() -> dict:
     """Detect GPU and recommended FFmpeg encoder.
 
@@ -153,18 +198,37 @@ def detect_gpu() -> dict:
     recommended = ENCODER_MAP.get(gpu["type"])
 
     if recommended and recommended in encoders:
-        encoder = {
-            "name": recommended,
-            "preset": PRESET_MAP.get(gpu["type"]),
-            "available": True,
-            "reason": f"Using {gpu['name']}",
-        }
+        # Run a one-frame probe to verify the encoder can actually initialise
+        # on this device at runtime. Many older GPUs (Maxwell/Pascal mobile
+        # NVENC parts) ship an `ffmpeg -encoders` entry but fail to open the
+        # device, returning exit code -1. The authoritative check is the probe.
+        ok, err = _probe_encoder(ffmpeg_path, recommended)
+        if ok:
+            encoder = {
+                "name": recommended,
+                "preset": PRESET_MAP.get(gpu["type"]),
+                "available": True,
+                "reason": f"Using {gpu['name']}",
+            }
+        else:
+            snippet = (err or "")[:240]
+            encoder = {
+                "name": None,
+                "preset": None,
+                "available": False,
+                "reason": (
+                    f"GPU detected ({gpu['name']}) and FFmpeg has "
+                    f"{recommended} but runtime probe failed — will use CPU "
+                    f"(libx264). Probe stderr: {snippet}"
+                ),
+            }
     else:
+        missing = recommended if recommended else "a matching hardware encoder"
         encoder = {
             "name": None,
             "preset": None,
             "available": False,
-            "reason": f"GPU detected ({gpu['name']}) but FFmpeg lacks {recommended}",
+            "reason": f"GPU detected ({gpu['name']}) but FFmpeg lacks {missing}",
         }
 
     return {"gpu": gpu, "encoder": encoder}

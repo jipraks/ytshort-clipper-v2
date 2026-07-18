@@ -7,6 +7,8 @@ Two modes:
 
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -25,6 +27,12 @@ _SUBPROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 
 
 OUTPUT_WIDTH = 1080
 OUTPUT_HEIGHT = 1920
+
+# If the encode makes no frame progress for this long, treat it as a hang,
+# kill ffmpeg, and surface a logged error instead of blocking indefinitely.
+# Generous on purpose: a single libx264 frame is sub-second even on CPU, so
+# this only trips on a genuine stall, never on slow-but-alive encoding.
+ENCODE_STALL_TIMEOUT_S = 300
 
 # --- Reframe tracking tuning ---
 EMA_ALPHA = 0.15          # how fast the crop follows the target (higher = snappier)
@@ -170,10 +178,15 @@ def _encode_with_positions(input_path, output_path, positions, crop_w, crop_h, f
     out_h, out_w = OUTPUT_HEIGHT, OUTPUT_WIDTH
 
     audio_path = Path(output_path).parent / "_temp_audio.aac"
-    subprocess.run([
+    audio_proc = subprocess.run([
         ffmpeg_path, "-y", "-i", input_path,
         "-vn", "-c:a", "aac", "-b:a", "192k", str(audio_path),
     ], capture_output=True, creationflags=_SUBPROCESS_FLAGS)
+    if audio_proc.returncode != 0:
+        raise RuntimeError(
+            f"ffmpeg audio extraction failed (exit code {audio_proc.returncode}). "
+            f"stderr:\n{(audio_proc.stderr or b'').decode(errors='replace')[-2000:]}"
+        )
 
     cmd = [
         ffmpeg_path, "-y",
@@ -184,38 +197,109 @@ def _encode_with_positions(input_path, output_path, positions, crop_w, crop_h, f
         "-pix_fmt", "yuv420p", "-c:a", "copy",
         output_path,
     ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, creationflags=_SUBPROCESS_FLAGS)
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        creationflags=_SUBPROCESS_FLAGS,
+    )
+
+    # Drain ffmpeg's stderr on a background thread. We feed raw frames into
+    # ffmpeg's stdin in the loop below; if nobody reads stderr, ffmpeg blocks
+    # once the OS pipe buffer (~64KB on Windows) fills with its encoding stats,
+    # which stops it reading stdin, which blocks our stdin.write() forever — a
+    # silent deadlock (the "stuck for hours with no error" symptom).
+    stderr_chunks: list[bytes] = []
+
+    def _drain_stderr() -> None:
+        assert proc.stderr is not None
+        for line in iter(proc.stderr.readline, b""):
+            stderr_chunks.append(line)
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True, name="ffmpeg-stderr")
+    stderr_thread.start()
 
     total_positions = len(positions)
     frame_idx = 0
     log_interval = max(1, total_positions // 10)  # Log every ~10%
 
-    while True:
-        ret, frame = cap.read()
-        if not ret:
-            break
-        x, y = positions[frame_idx] if frame_idx < len(positions) else (0, 0)
-        resized = cv2.resize(frame[y:y + crop_h, x:x + crop_w], (out_w, out_h), interpolation=cv2.INTER_LINEAR)
-        try:
-            proc.stdin.write(resized.tobytes())
-        except BrokenPipeError:
-            break
-        frame_idx += 1
-        if frame_idx % log_interval == 0:
-            pct = int(frame_idx / total_positions * 100)
-            log(f"Encoding portrait: {pct}% ({frame_idx}/{total_positions} frames)")
+    # Watchdog: if no frame is written for ENCODE_STALL_TIMEOUT_S, kill ffmpeg
+    # so the blocking stdin.write() unblocks (BrokenPipeError) and we raise a
+    # clear error rather than hanging forever. `last_progress` is the monotonic
+    # timestamp of the most recent successful frame write.
+    last_progress = [time.monotonic()]
+    stop_watchdog = threading.Event()
+    stalled = threading.Event()
+
+    def _watchdog() -> None:
+        while not stop_watchdog.wait(10):
+            idle = time.monotonic() - last_progress[0]
+            if idle > ENCODE_STALL_TIMEOUT_S:
+                stalled.set()
+                log(f"❌ Portrait encoding stalled: no frame progress for {int(idle)}s. Terminating ffmpeg.")
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                return
+
+    watchdog_thread = threading.Thread(target=_watchdog, daemon=True, name="ffmpeg-watchdog")
+    watchdog_thread.start()
+
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            x, y = positions[frame_idx] if frame_idx < len(positions) else (0, 0)
+            resized = cv2.resize(frame[y:y + crop_h, x:x + crop_w], (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+            try:
+                proc.stdin.write(resized.tobytes())
+            except (BrokenPipeError, OSError):
+                break
+            last_progress[0] = time.monotonic()
+            frame_idx += 1
+            if frame_idx % log_interval == 0:
+                pct = int(frame_idx / total_positions * 100)
+                log(f"Encoding portrait: {pct}% ({frame_idx}/{total_positions} frames)")
+    finally:
+        stop_watchdog.set()
+        watchdog_thread.join(timeout=2)
 
     cap.release()
     if proc.stdin:
-        proc.stdin.close()
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
     proc.wait()
+    stderr_thread.join(timeout=5)
+
+    if stalled.is_set():
+        err = b"".join(stderr_chunks).decode(errors="replace")
+        raise RuntimeError(
+            f"Portrait encoding stalled with no progress for over "
+            f"{ENCODE_STALL_TIMEOUT_S}s and was terminated (reached "
+            f"{frame_idx}/{total_positions} frames). "
+            f"ffmpeg stderr:\n{err.strip()[-2000:]}"
+        )
+
+    if proc.returncode != 0:
+        err = b"".join(stderr_chunks).decode(errors="replace")
+        raise RuntimeError(
+            f"ffmpeg portrait encoding failed (exit code {proc.returncode}). "
+            f"stderr:\n{err.strip()[-2000:]}"
+        )
 
     if audio_path.exists():
         final_path = str(Path(output_path).parent / "_final.mp4")
-        subprocess.run([
+        mux_proc = subprocess.run([
             ffmpeg_path, "-y", "-i", output_path, "-i", str(audio_path),
             "-c:v", "copy", "-c:a", "copy", "-shortest", final_path,
         ], capture_output=True, creationflags=_SUBPROCESS_FLAGS)
+        if mux_proc.returncode != 0:
+            raise RuntimeError(
+                f"ffmpeg mux (video+audio) failed (exit code {mux_proc.returncode}). "
+                f"stderr:\n{(mux_proc.stderr or b'').decode(errors='replace')[-2000:]}"
+            )
         Path(output_path).unlink()
         Path(final_path).rename(output_path)
         audio_path.unlink()
@@ -282,50 +366,83 @@ def convert_to_portrait_centered(
     enc_name = enc.get("name") if enc.get("available") else None
     enc_preset = enc.get("preset")
 
+    def build_video_enc_args(name: str | None, preset: str | None) -> list[str]:
+        if name == "h264_nvenc":
+            args = ["-c:v", name]
+            if preset:
+                args += ["-preset", preset]
+            args += ["-rc", "vbr", "-cq", "23"]
+            return args
+        if name:
+            args = ["-c:v", name]
+            if preset:
+                args += ["-preset", preset]
+            return args
+        return ["-c:v", "libx264", "-preset", "fast", "-crf", "18"]
+
     if enc_name:
         log(f"Using GPU encoder: {enc_name} (preset={enc_preset}) — {gpu_info['gpu']['name']}")
-        video_enc = ["-c:v", enc_name]
-        if enc_preset:
-            video_enc += ["-preset", enc_preset]
-        if enc_name == "h264_nvenc":
-            video_enc += ["-rc", "vbr", "-cq", "23"]
     else:
         log(f"Using CPU encoder: libx264 ({enc.get('reason', 'No GPU detected')})")
-        video_enc = ["-c:v", "libx264", "-preset", "fast", "-crf", "18"]
 
-    cmd = [
-        ffmpeg_path, "-y", "-nostats", "-i", input_path,
-        *filter_flags,
-        *video_enc,
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k",
-        "-movflags", "+faststart",
-        "-progress", "pipe:2",
-        output_path,
-    ]
+    def run_encode(video_enc_args: list[str], tag: str) -> tuple[int, str]:
+        cmd = [
+            ffmpeg_path, "-y", "-nostats", "-i", input_path,
+            *filter_flags,
+            *video_enc_args,
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart",
+            "-progress", "pipe:2",
+            output_path,
+        ]
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        creationflags=_SUBPROCESS_FLAGS,
-        text=True,
-    )
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            creationflags=_SUBPROCESS_FLAGS,
+            text=True,
+        )
 
-    last_pct = -1
-    assert proc.stderr is not None
-    for line in proc.stderr:
-        line = line.strip()
-        if line.startswith("out_time_us=") and duration > 0:
-            cur = int(line.split("=", 1)[1]) / 1_000_000
-            pct = min(99, int(cur / duration * 100))
-            if pct > last_pct and pct % 10 == 0:
-                last_pct = pct
-                log(f"Encoding centered: {pct}%")
+        stderr_chunks: list[str] = []
+        last_pct = -1
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            stderr_chunks.append(line)
+            line = line.strip()
+            if line.startswith("out_time_us=") and duration > 0:
+                cur = int(line.split("=", 1)[1]) / 1_000_000
+                pct = min(99, int(cur / duration * 100))
+                if pct > last_pct and pct % 10 == 0:
+                    last_pct = pct
+                    log(f"Encoding centered ({tag}): {pct}%")
 
-    proc.wait()
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg encoding failed (exit code {proc.returncode})")
+        proc.wait()
+        return proc.returncode, "".join(stderr_chunks)
+
+    video_enc = build_video_enc_args(enc_name, enc_preset)
+    tag = enc_name or "libx264"
+    returncode, stderr_text = run_encode(video_enc, tag)
+
+    # Self-heal: if the hardware encoder failed at runtime (despite passing
+    # the build-time `-encoders` check and even the one-frame probe — driver
+    # state can still flip mid-encode on Optimus/old Maxwell parts), retry
+    # exactly once with the software encoder so the user still gets a clip.
+    if returncode != 0 and enc_name and enc_name != "libx264":
+        err_tail = "\n".join(stderr_text.strip().splitlines()[-12:])
+        log(
+            f"❌ GPU encoder {enc_name} failed (exit code {returncode}). "
+            f"Retrying with CPU libx264. ffmpeg stderr:\n{err_tail}"
+        )
+        video_enc = build_video_enc_args(None, None)
+        returncode, stderr_text = run_encode(video_enc, "libx264")
+
+    if returncode != 0:
+        err_tail = "\n".join(stderr_text.strip().splitlines()[-20:])
+        raise RuntimeError(
+            f"ffmpeg encoding failed (exit code {returncode}). ffmpeg stderr:\n{err_tail}"
+        )
 
     log(f"Centered portrait conversion complete: {output_path}")
     return output_path

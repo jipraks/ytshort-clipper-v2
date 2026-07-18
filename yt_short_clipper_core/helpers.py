@@ -3,6 +3,7 @@
 Standalone — does NOT depend on the Tkinter app. Can be used by the Tauri sidecar.
 """
 
+import os
 import sys
 import shutil
 from pathlib import Path
@@ -46,12 +47,30 @@ def _get_app_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _tauri_app_data_dir() -> Path | None:
+    """Return the Tauri app-data directory if it exists, else None."""
+    try:
+        import platform
+        if platform.system() == "Windows":
+            base = Path(os.environ.get("APPDATA", ""))
+        elif platform.system() == "Darwin":
+            base = Path.home() / "Library" / "Application Support"
+        else:
+            base = Path.home() / ".config"
+        data_dir = base / "com.jipraks.ytshortclipper-v2"
+        return data_dir if data_dir.exists() else None
+    except Exception:
+        return None
+
+
 def _resource_dirs() -> list[Path]:
     """Candidate base directories where bundled resources may live.
 
     Covers both dev (binaries/ next to the frozen sidecar or src-tauri/binaries
     in the source tree) and the various layouts Tauri uses when the app is
-    installed (resources/ subfolder next to the executable, or one level up).
+    installed (resources/ subfolder next to the executable, or one level up),
+    plus the PyInstaller onefile extraction dir and the Tauri per-user app-data
+    dir for installs that put resources there.
     """
     app_dir = _get_app_dir()
     candidates = [
@@ -59,9 +78,34 @@ def _resource_dirs() -> list[Path]:
         app_dir / "resources",
         app_dir.parent,
         app_dir.parent / "resources",
+        app_dir.parent.parent,
+        app_dir.parent.parent / "resources",
         # Dev source-tree layout (when running via `py -m ...`)
         app_dir / "src-tauri" / "binaries",
     ]
+
+    # PyInstaller onefile: sys._MEIPASS is the temp extraction dir holding
+    # bundled binaries/resources. Critical for the WebGL/mediapipe one-file
+    # sidecar build where everything lives in a temp dir at runtime.
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates += [
+            Path(meipass),
+            Path(meipass) / "resources",
+            Path(meipass).parent,
+            Path(meipass).parent / "resources",
+        ]
+
+    # Tauri installer layouts where the .exe sits in a *bin/* subdir and
+    # resources live next to the bin/ folder, and per-user app-data layouts.
+    candidates += [
+        app_dir.parent / "bin" / "resources",
+        app_dir / "bin" / "resources",
+    ]
+    app_data = _tauri_app_data_dir()
+    if app_data:
+        candidates += [app_data, app_data / "resources"]
+
     # De-duplicate while preserving order
     seen: set[str] = set()
     result: list[Path] = []
