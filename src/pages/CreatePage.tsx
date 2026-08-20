@@ -505,7 +505,7 @@ export function CreatePage() {
       {/* Help link */}
       {!cookiesValid && (
         <button
-          onClick={() => openUrl("https://github.com/jipraks/yt-short-clipper/blob/master/PANDUAN.md#3-setup-cookies-youtube")}
+          onClick={() => openUrl("https://github.com/jipraks/yt-short-clipper#youtube-cookies")}
           className="flex items-center gap-1 text-xs text-[var(--color-accent)] hover:underline"
         >
           <ExternalLink className="w-3 h-3" />
