@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
 import {
   PlusCircle,
@@ -7,18 +7,14 @@ import {
   Settings,
   PanelLeftClose,
   PanelLeftOpen,
-  Rocket,
-  MessagesSquare,
-  Loader2,
 } from "lucide-react";
-import { toast } from "sonner";
 import { useAppStore } from "@/stores/appStore";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "@/config/version";
+import { menuIcon } from "@/config/menuIcons";
+import { DEFAULT_MENU_ITEMS, fetchMenu, readCachedMenu, type MenuItem } from "@/hooks/menu";
+import { AdvertiseDialog } from "@/components/AdvertiseDialog";
 import { open as openUrl } from "@tauri-apps/plugin-shell";
-import { fetchAutoklip } from "@/hooks/autoklip";
-import type { NotificationResponse } from "@/hooks/notificationCheck";
-import { NotificationDialog } from "@/components/NotificationDialog";
 
 const navItems = [
   { to: "/", icon: PlusCircle, label: "Create" },
@@ -27,24 +23,25 @@ const navItems = [
   { to: "/settings", icon: Settings, label: "Settings" },
 ];
 
-const DISCORD_URL = "https://s.id/ytsdc";
-
 export function Sidebar() {
   const { sidebarCollapsed, toggleSidebar, availableUpdate } = useAppStore();
-  const [autoklip, setAutoklip] = useState<NotificationResponse | null>(null);
-  const [loadingAutoklip, setLoadingAutoklip] = useState(false);
+  const [showAdvertise, setShowAdvertise] = useState(false);
 
-  const handleAutoklip = async () => {
-    if (loadingAutoklip) return;
-    setLoadingAutoklip(true);
-    try {
-      const data = await fetchAutoklip();
-      if (data) setAutoklip(data);
-      else toast.error("Gagal memuat AutoKlip.AI");
-    } finally {
-      setLoadingAutoklip(false);
-    }
-  };
+  // Render from cache (or the built-in defaults) on the first paint, then
+  // refresh in the background. The sidebar never waits on the network.
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(
+    () => readCachedMenu() ?? DEFAULT_MENU_ITEMS
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchMenu().then((items) => {
+      if (!cancelled && items) setMenuItems(items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const linkClass = cn(
     "flex items-center gap-3 px-3 py-2.5 rounded-[var(--radius-sm)] text-sm font-medium transition-all duration-200 cursor-pointer",
@@ -81,48 +78,52 @@ export function Sidebar() {
           </NavLink>
         ))}
 
-        {/* External / promo links */}
-        <div className="my-2 border-t border-[var(--color-border-light)]" />
+        {/* External links, served by the menu API */}
+        {menuItems.length > 0 && (
+          <div className="my-2 border-t border-[var(--color-border-light)]" />
+        )}
 
-        <button
-          onClick={handleAutoklip}
-          className={linkClass}
-          title="AutoKlip.AI"
-        >
-          {loadingAutoklip ? (
-            <Loader2 className="w-5 h-5 shrink-0 animate-spin" />
-          ) : (
-            <Rocket className="w-5 h-5 shrink-0" />
-          )}
-          {!sidebarCollapsed && <span>AutoKlip.AI</span>}
-        </button>
-
-        <button
-          onClick={() => openUrl(DISCORD_URL).catch(console.error)}
-          className={linkClass}
-          title="Discord Server"
-        >
-          <MessagesSquare className="w-5 h-5 shrink-0" />
-          {!sidebarCollapsed && <span>Discord Server</span>}
-        </button>
+        {menuItems.map((item) => {
+          const Icon = menuIcon(item.icon);
+          return (
+            <button
+              key={item.id}
+              onClick={() => openUrl(item.url).catch(console.error)}
+              className={linkClass}
+              title={item.label}
+            >
+              <Icon className="w-5 h-5 shrink-0" />
+              {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+            </button>
+          );
+        })}
       </nav>
 
-      {/* Version + collapse toggle */}
+      {/* Advertise + version + collapse toggle */}
       <div className="p-3 border-t border-[var(--color-border-light)]">
         {!sidebarCollapsed && (
-          <div className="mb-2 text-center">
-            <p className="text-[10px] text-[var(--color-text-muted)]">
-              v{APP_VERSION}
-            </p>
-            {availableUpdate && (
-              <button
-                onClick={() => openUrl(availableUpdate.download_url)}
-                className="text-[10px] text-[var(--color-accent)] hover:underline mt-0.5"
-              >
-                Update: v{availableUpdate.version}
-              </button>
-            )}
-          </div>
+          <>
+            <button
+              onClick={() => setShowAdvertise(true)}
+              className="w-full mb-2 text-[10px] leading-tight text-[var(--color-text-muted)] hover:text-[var(--color-accent)] hover:underline transition-colors cursor-pointer"
+            >
+              Want your link here?
+            </button>
+
+            <div className="mb-2 text-center">
+              <p className="text-[10px] text-[var(--color-text-muted)]">
+                v{APP_VERSION}
+              </p>
+              {availableUpdate && (
+                <button
+                  onClick={() => openUrl(availableUpdate.download_url)}
+                  className="text-[10px] text-[var(--color-accent)] hover:underline mt-0.5"
+                >
+                  Update: v{availableUpdate.version}
+                </button>
+              )}
+            </div>
+          </>
         )}
 
         <button
@@ -141,13 +142,7 @@ export function Sidebar() {
         </button>
       </div>
 
-      {autoklip && (
-        <NotificationDialog
-          notification={autoklip}
-          title="AutoKlip.AI"
-          onClose={() => setAutoklip(null)}
-        />
-      )}
+      {showAdvertise && <AdvertiseDialog onClose={() => setShowAdvertise(false)} />}
     </aside>
   );
 }

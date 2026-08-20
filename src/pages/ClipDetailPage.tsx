@@ -154,6 +154,8 @@ export function ClipDetailPage() {
         apiKey: tg.apiKey,
         baseUrl: tg.baseUrl,
         model: tg.model,
+        // Lets the backend match the language this session was generated in.
+        sessionDir: state.sessionDir,
       });
       if (result.title) setPostTitle(result.title);
       if (result.description) setPostDescription(result.description);

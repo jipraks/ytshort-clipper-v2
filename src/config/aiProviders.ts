@@ -4,8 +4,11 @@ export interface AIProviderPreset {
   baseUrl: string;
   description: string;
   docsUrl: string;
-  apiKeyFormat: string;
+  /** Key-format hint; omit when the provider's format is unknown or varies. */
+  apiKeyFormat?: string;
   requiresLoad: boolean;
+  /** When set, the page shows a "get your API key" callout linking here. */
+  signupUrl?: string;
 }
 
 export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
@@ -15,8 +18,18 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
     baseUrl: "https://ai-api.ytclip.org/v1",
     description: "YTClip AI - optimized for video content processing",
     docsUrl: "https://ytclip.org/api-keys",
-    apiKeyFormat: "ytc-*",
+    apiKeyFormat: "sk-*",
     requiresLoad: true,
+    signupUrl: "https://ai.ytclip.org",
+  },
+  {
+    key: "apismart",
+    name: "⭐ ApiSmart",
+    baseUrl: "https://gw.apismart.ai/v1",
+    description: "ApiSmart - OpenAI-compatible multi-model gateway",
+    docsUrl: "https://www.apismart.ai",
+    requiresLoad: true,
+    signupUrl: "https://www.apismart.ai",
   },
   {
     key: "openai",
@@ -64,4 +77,9 @@ export function presetForBaseUrl(baseUrl: string): AIProviderPreset {
     (p) => p.key !== "custom" && baseUrl.includes(new URL(p.baseUrl).host)
   );
   return match ?? AI_PROVIDER_PRESETS[AI_PROVIDER_PRESETS.length - 1];
+}
+
+/** Host of a signup URL without a leading "www." — used as the link label. */
+export function signupLabel(url: string): string {
+  return new URL(url).host.replace(/^www\./, "");
 }

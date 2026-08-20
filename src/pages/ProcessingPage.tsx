@@ -68,6 +68,8 @@ export function ProcessingPage() {
         numClips: request.numClips,
         subtitleLanguage: request.subtitleLanguage,
         ai: request.ai,
+        userDirection: request.userDirection,
+        outputLanguage: request.outputLanguage,
         onLog: (message) => {
           appendLog({ level: levelForMessage(message), message, ts: Date.now() });
           const m = message.toLowerCase();

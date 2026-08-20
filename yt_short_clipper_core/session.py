@@ -5,8 +5,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from .constants import resolve_output_language
 from .helpers import debug_log
-from .highlight_finder import find_highlights
+from .highlight_finder import find_highlights, parse_requested_ranges
 from .srt_parser import extract_transcript_for_highlight, parse_srt
 from .subtitle_downloader import download_caption_words, download_subtitle_only
 
@@ -20,6 +21,8 @@ def find_highlights_only(
     output_dir: str | Path,
     cookies_path: str,
     ai: dict[str, Any],
+    user_direction: str | None = None,
+    output_language: str | None = None,
     log: LogFn | None = None,
 ) -> dict[str, Any]:
     """Phase 1: download subtitle, run AI highlight detection, save session.
@@ -27,6 +30,10 @@ def find_highlights_only(
     Args:
         ai: dict with keys api_key, base_url, model, system_message (optional),
             temperature (optional).
+        user_direction: optional free-text steer from the Create page (time
+            range, topic to chase, things to avoid) injected into the prompt.
+        output_language: language code for titles/hooks, or "auto"/None to
+            follow the video's subtitle language.
 
     Returns session data dict.
     """
@@ -82,8 +89,17 @@ def find_highlights_only(
     transcript_lines = transcript.count("\n") + 1 if transcript else 0
     log(f"Parsed transcript: {transcript_lines} lines, {len(transcript)} chars")
 
-    log(f"Finding highlights using {ai['model']} at {ai.get('base_url', 'https://api.openai.com/v1')}")
+    # find_highlights() logs the model, endpoint and temperature itself.
+    resolved_language = resolve_output_language(output_language, subtitle_language)
+    log(f"Writing titles and hooks in {resolved_language}")
+    log("Finding highlights with AI...")
     log(f"Requesting {num_clips} clips (AI may return extra for filtering)...")
+    if (user_direction or "").strip():
+        log(f"Applying AI direction: {' '.join(user_direction.split())[:200]}")
+        exact = parse_requested_ranges(user_direction)
+        if exact:
+            spans = ", ".join(f"{a:.0f}s-{b:.0f}s" for a, b in exact)
+            log(f"Exact time range(s) requested, exempt from the 58-120s rule: {spans}")
     highlights, token_usage = find_highlights(
         transcript=transcript,
         video_info=video_info,
@@ -92,7 +108,10 @@ def find_highlights_only(
         base_url=ai.get("base_url", "https://api.openai.com/v1"),
         model=ai["model"],
         system_prompt=ai.get("system_message") or None,
-        temperature=ai.get("temperature", 1.0),
+        # None lets find_highlights pick: colder when a direction must be obeyed.
+        temperature=ai.get("temperature"),
+        user_direction=user_direction,
+        output_language=resolved_language,
         log=log,
     )
 
@@ -121,6 +140,9 @@ def find_highlights_only(
         "url": url,
         "srt_path": srt_path,
         "subtitle_language": subtitle_language,
+        "user_direction": (user_direction or "").strip() or None,
+        "output_language": (output_language or "auto").strip().lower(),
+        "output_language_name": resolved_language,
         "caption_words_path": caption_words_path,
         "caption_available": bool(caption_words_path),
         "highlights": highlights,

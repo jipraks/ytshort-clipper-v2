@@ -22,6 +22,12 @@ export interface SessionData {
   url: string;
   srt_path: string;
   subtitle_language: string;
+  /** Free-text steer the user typed on the Create page, or null if none. */
+  user_direction?: string | null;
+  /** Output-language choice: a code, or "auto" to follow the video. */
+  output_language?: string;
+  /** Resolved language name the AI wrote in, e.g. "Indonesian". */
+  output_language_name?: string;
   /** Whether the source video had an original subtitle track usable for captions. */
   caption_available?: boolean;
   caption_words_path?: string | null;
@@ -48,6 +54,10 @@ export async function findHighlights(params: {
   numClips: number;
   subtitleLanguage: string;
   ai: AIRequestSettings;
+  /** Optional free-text steer injected into the highlight prompt. */
+  userDirection?: string;
+  /** Language code for titles and hooks, or "auto" to follow the video. */
+  outputLanguage?: string;
   onLog?: (message: string) => void;
 }): Promise<SessionData> {
   const channel = new Channel<FindHighlightsEvent>();
@@ -62,6 +72,8 @@ export async function findHighlights(params: {
     numClips: params.numClips,
     subtitleLanguage: params.subtitleLanguage,
     ai: params.ai,
+    userDirection: params.userDirection?.trim() || null,
+    outputLanguage: params.outputLanguage || null,
     onEvent: channel,
   });
 }

@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { Clipboard, Play, CirclePlay, Cookie, CheckCircle2, Loader2, ExternalLink, Captions, CaptionsOff } from "lucide-react";
+import { Clipboard, Play, CirclePlay, Cookie, CheckCircle2, Loader2, ExternalLink, Captions, CaptionsOff, Wand2, ChevronDown } from "lucide-react";
 import { open as openUrl } from "@tauri-apps/plugin-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,9 +16,41 @@ import {
   normalizeSubtitleOptions,
   type SubtitleOption,
 } from "@/hooks/subtitles";
+import {
+  AUTO_LANGUAGE,
+  OUTPUT_LANGUAGES,
+  languageNameForCode,
+} from "@/config/languages";
+import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
 type SubtitleState = "idle" | "loading" | "loaded" | "empty" | "error";
+
+/** Character budget for the optional AI direction, mirrored in the backend. */
+const DIRECTION_MAX = 1000;
+
+const DIRECTION_PLACEHOLDER =
+  'e.g. Clip 1 from 21:30 to 22:25. Take every mention of "investment". Skip the intro and the sponsor read.';
+
+/** Tap-to-insert starters showing the kinds of steer the prompt understands. */
+const DIRECTION_EXAMPLES: { label: string; text: string }[] = [
+  {
+    label: "Cut from a specific time",
+    text: "Only use the part between 5:10 and 12:00.",
+  },
+  {
+    label: "Every time a topic comes up",
+    text: "Take every moment where they talk about pricing.",
+  },
+  {
+    label: "One moment first, then the rest",
+    text: "There is a punchline during the roasting bit — clip that first, then fill the rest with the funniest moments.",
+  },
+  {
+    label: "Things to stay away from",
+    text: "Skip the intro and any sponsor read, and avoid heavy or sad topics.",
+  },
+];
 
 export function CreatePage() {
   const navigate = useNavigate();
@@ -30,6 +62,10 @@ export function CreatePage() {
   const [clipCount, setClipCount] = useState(5);
   const [subtitleLang, setSubtitleLang] = useState("");
   const [showCookiesDialog, setShowCookiesDialog] = useState(false);
+  const [outputLanguage, setOutputLanguage] = useState(AUTO_LANGUAGE);
+  const [userDirection, setUserDirection] = useState("");
+  const [directionOpen, setDirectionOpen] = useState(false);
+  const [showExamples, setShowExamples] = useState(false);
 
   const [subtitleState, setSubtitleState] = useState<SubtitleState>("idle");
   const [subtitleOptions, setSubtitleOptions] = useState<SubtitleOption[]>([]);
@@ -110,6 +146,18 @@ export function CreatePage() {
   const subtitlesReady = subtitleState === "loaded" && subtitleLang !== "";
   const isValid = !!videoId && cookiesValid && subtitlesReady;
 
+  const trimmedDirection = userDirection.trim();
+
+  // What "Auto" resolves to, so the choice is visible before running.
+  const autoLanguageName = languageNameForCode(subtitleLang.split(":")[0]);
+
+  const addExample = useCallback((text: string) => {
+    setUserDirection((current) => {
+      const base = current.trim();
+      return (base ? `${base} ${text}` : text).slice(0, DIRECTION_MAX);
+    });
+  }, []);
+
   const handlePaste = useCallback(async () => {
     try {
       const text = await navigator.clipboard.readText();
@@ -140,6 +188,8 @@ export function CreatePage() {
       url,
       numClips: clipCount,
       subtitleLanguage: subtitleCode,
+      userDirection: trimmedDirection || undefined,
+      outputLanguage,
       ai: {
         api_key: hf.apiKey,
         base_url: hf.baseUrl,
@@ -233,12 +283,12 @@ export function CreatePage() {
                 captionOrigCode ? (
                   <p className="flex items-center gap-1.5 text-xs text-[var(--color-success)]">
                     <Captions className="w-3.5 h-3.5 shrink-0" />
-                    Original subtitle available ({captionOrigCode}) � clips will get word-by-word captions
+                    Original subtitle available ({captionOrigCode}) — clips will get word-by-word captions
                   </p>
                 ) : (
                   <p className="flex items-center gap-1.5 text-xs text-[var(--color-warning)]">
                     <CaptionsOff className="w-3.5 h-3.5 shrink-0" />
-                    No original subtitle � clips will be created without captions
+                    No original subtitle — clips will be created without captions
                   </p>
                 )
               )}
@@ -252,6 +302,31 @@ export function CreatePage() {
                   {subtitleError}
                 </p>
               )}
+            </div>
+
+            {/* Output Language */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-[var(--color-text-secondary)]">
+                Output Language:
+              </label>
+              <select
+                value={outputLanguage}
+                onChange={(e) => setOutputLanguage(e.target.value)}
+                className="w-full h-10 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg-input)] text-sm text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-border-focus)] transition-all cursor-pointer"
+              >
+                <option value={AUTO_LANGUAGE}>
+                  Auto{autoLanguageName ? ` \u2014 ${autoLanguageName}` : " \u2014 match the video"}
+                </option>
+                {OUTPUT_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-[var(--color-text-muted)]">
+                Language for clip titles and on-screen hook text. Auto follows the video, which
+                keeps the hook in the same language as the burned-in captions.
+              </p>
             </div>
 
             {/* Clip Count */}
@@ -303,6 +378,102 @@ export function CreatePage() {
           )}
         </Card>
       </div>
+
+      {/* AI Direction (optional) */}
+      <Card className="p-0 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setDirectionOpen((open) => !open)}
+          className="w-full flex items-center justify-between gap-3 px-5 py-4 text-left cursor-pointer hover:bg-[var(--color-bg-hover)] transition-colors"
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Wand2 className="w-4 h-4 shrink-0 text-[var(--color-accent)]" />
+            <span className="text-base font-semibold text-[var(--color-text-primary)] shrink-0">
+              Direct the AI
+            </span>
+            <span className="text-xs text-[var(--color-text-muted)] shrink-0">(optional)</span>
+            {!directionOpen && trimmedDirection !== "" && (
+              <span className="truncate text-xs text-[var(--color-accent)]">
+                {trimmedDirection}
+              </span>
+            )}
+          </span>
+          <ChevronDown
+            className={cn(
+              "w-4 h-4 shrink-0 text-[var(--color-text-muted)] transition-transform duration-200",
+              directionOpen && "rotate-180"
+            )}
+          />
+        </button>
+
+        {directionOpen && (
+          <div className="px-5 pb-5 pt-4 space-y-3 border-t border-[var(--color-border-light)]">
+            <p className="text-xs text-[var(--color-text-secondary)]">
+              Leave it empty and the AI picks on its own. Or tell it what to go after — a
+              time range, a recurring topic, or what to stay away from.
+            </p>
+
+            <textarea
+              value={userDirection}
+              onChange={(e) => setUserDirection(e.target.value.slice(0, DIRECTION_MAX))}
+              maxLength={DIRECTION_MAX}
+              placeholder={DIRECTION_PLACEHOLDER}
+              className="w-full min-h-[110px] px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg-input)] text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-border-focus)] resize-y"
+            />
+
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setUserDirection("")}
+                disabled={userDirection === ""}
+                className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                Clear
+              </button>
+              <span className="text-xs text-[var(--color-text-muted)] tabular-nums">
+                {userDirection.length}/{DIRECTION_MAX}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowExamples((show) => !show)}
+              className="flex items-center gap-1 text-xs text-[var(--color-accent)] hover:underline cursor-pointer"
+            >
+              {showExamples ? "Hide examples" : "Show examples"}
+              <ChevronDown
+                className={cn(
+                  "w-3 h-3 transition-transform duration-200",
+                  showExamples && "rotate-180"
+                )}
+              />
+            </button>
+
+            {showExamples && (
+              <div className="space-y-2 rounded-[var(--radius-sm)] border border-[var(--color-border-light)] bg-[var(--color-bg-secondary)] p-3">
+                <p className="text-xs text-[var(--color-text-muted)]">
+                  Tap one to add it to the box above.
+                </p>
+                {DIRECTION_EXAMPLES.map((example) => (
+                  <button
+                    key={example.label}
+                    type="button"
+                    onClick={() => addExample(example.text)}
+                    className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--color-border-light)] bg-[var(--color-bg-primary)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-light)] transition-colors cursor-pointer"
+                  >
+                    <span className="block text-[11px] text-[var(--color-text-muted)]">
+                      {example.label}
+                    </span>
+                    <span className="block mt-0.5 text-xs text-[var(--color-text-primary)]">
+                      “{example.text}”
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </Card>
 
       {/* Cookies Status */}
       <div

@@ -17,6 +17,10 @@ export interface FindHighlightsRequest {
   numClips: number;
   subtitleLanguage: string;
   ai: AIRequestSettings;
+  /** Optional free-text steer for the highlight prompt. */
+  userDirection?: string;
+  /** Language code for titles and hooks, or "auto" to follow the video. */
+  outputLanguage?: string;
 }
 
 interface ProcessingState {

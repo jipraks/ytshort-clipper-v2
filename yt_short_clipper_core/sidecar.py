@@ -20,6 +20,28 @@ class SidecarError(Exception):
     pass
 
 
+def _session_output_language(session_dir: Any) -> str:
+    """The language a session was generated in, or a neutral fallback."""
+    from yt_short_clipper_core.constants import SAME_AS_TRANSCRIPT
+
+    fallback = "the same language as the input above"
+    if not session_dir:
+        return fallback
+
+    import os
+
+    try:
+        with open(
+            os.path.join(str(session_dir), "session_data.json"), encoding="utf-8"
+        ) as f:
+            name = json.load(f).get("output_language_name")
+    except (OSError, ValueError):
+        return fallback
+    if not name or name == SAME_AS_TRANSCRIPT:
+        return fallback
+    return name
+
+
 def handle_request(request: dict[str, Any]) -> dict[str, Any]:
     command = request.get("command")
     payload = request.get("payload") or {}
@@ -117,6 +139,13 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any]:
         if not api_key or not model:
             raise SidecarError("Missing api_key or model for title generation")
 
+        # Match the language the clip's own title and hook were written in. It is
+        # recorded on the session, so this also works for clips opened from the
+        # Library; sessions made before the setting existed fall back gracefully.
+        language = payload.get("output_language") or _session_output_language(
+            payload.get("session_dir")
+        )
+
         client = OpenAI(api_key=api_key, base_url=base_url)
 
         prompt = f"""Generate a catchy social media post title and description for this short video clip.
@@ -126,8 +155,8 @@ Hook/Content: {hook_text}
 Context: {description}
 
 Requirements:
-- title: Max 100 characters, engaging and clickable, Bahasa Indonesia casual
-- description: 2-3 sentences with relevant hashtags, Bahasa Indonesia casual, viral-worthy
+- title: Max 100 characters, engaging and clickable, casual {language}
+- description: 2-3 sentences with relevant hashtags, casual {language}, viral-worthy
 
 Return ONLY valid JSON in this exact format:
 {{"title": "...", "description": "..."}}"""
@@ -136,7 +165,7 @@ Return ONLY valid JSON in this exact format:
             response = client.chat.completions.create(
                 model=model,
                 messages=[
-                    {"role": "system", "content": "You are a social media expert who creates viral content for TikTok/Reels/Shorts in Bahasa Indonesia. Always respond with valid JSON only."},
+                    {"role": "system", "content": f"You are a social media expert who creates viral content for TikTok/Reels/Shorts in {language}. Always respond with valid JSON only."},
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.8,
@@ -148,7 +177,7 @@ Return ONLY valid JSON in this exact format:
             response = client.chat.completions.create(
                 model=model,
                 messages=[
-                    {"role": "system", "content": "You are a social media expert who creates viral content for TikTok/Reels/Shorts in Bahasa Indonesia. Always respond with valid JSON only."},
+                    {"role": "system", "content": f"You are a social media expert who creates viral content for TikTok/Reels/Shorts in {language}. Always respond with valid JSON only."},
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.8,
@@ -227,6 +256,8 @@ Return ONLY valid JSON in this exact format:
             output_dir=payload.get("output_dir"),
             cookies_path=cookies_path,
             ai=ai,
+            user_direction=payload.get("user_direction"),
+            output_language=payload.get("output_language"),
             log=emit_log,
         )
 

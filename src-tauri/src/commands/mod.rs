@@ -131,6 +131,10 @@ pub async fn find_highlights(
     num_clips: u32,
     subtitle_language: String,
     ai: serde_json::Value,
+    // Optional free-text steer typed on the Create page; empty means "none".
+    user_direction: Option<String>,
+    // Language code for titles and hooks; "auto"/None follows the video.
+    output_language: Option<String>,
     on_event: Channel<FindHighlightsEvent>,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -151,6 +155,14 @@ pub async fn find_highlights(
             "cookies_path": cookies_path.to_string_lossy(),
             "output_dir": output_dir.to_string_lossy(),
             "ai": ai,
+            "user_direction": user_direction
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            "output_language": output_language
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
         });
 
         call_sidecar_streaming(&app, "find_highlights", payload, &on_event)
@@ -682,6 +694,9 @@ pub async fn generate_social_title(
     api_key: String,
     base_url: String,
     model: String,
+    // Lets the sidecar read the session's output language so the social post
+    // matches the language the clip's own title and hook were written in.
+    session_dir: Option<String>,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let payload = serde_json::json!({
@@ -691,6 +706,7 @@ pub async fn generate_social_title(
             "api_key": api_key,
             "base_url": base_url,
             "model": model,
+            "session_dir": session_dir,
         });
 
         call_sidecar(&app, "generate_social_title", payload)

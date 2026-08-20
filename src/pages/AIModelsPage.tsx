@@ -8,6 +8,7 @@ import {
   AI_PROVIDER_PRESETS,
   FALLBACK_MODELS,
   presetForBaseUrl,
+  signupLabel,
 } from "@/config/aiProviders";
 import { listAIModels, type AIProviderSettings } from "@/hooks/appConfig";
 import { useConfigStore } from "@/stores/configStore";
@@ -67,6 +68,7 @@ function AIProviderEditor({ settings, onSave }: AIProviderEditorProps) {
   );
 
   const isCustom = providerKey === "custom";
+  const signupUrl = selectedPreset.signupUrl;
 
   const handleProviderChange = (value: string) => {
     const preset = AI_PROVIDER_PRESETS.find((p) => p.key === value) ?? AI_PROVIDER_PRESETS[0];
@@ -150,24 +152,24 @@ function AIProviderEditor({ settings, onSave }: AIProviderEditorProps) {
           </select>
 
           <p className="text-xs text-[var(--color-text-muted)]">
-            {selectedPreset.description} · API key format: {selectedPreset.apiKeyFormat}
+            {selectedPreset.description}
+            {selectedPreset.apiKeyFormat
+              ? ` · API key format: ${selectedPreset.apiKeyFormat}`
+              : ""}
           </p>
 
-          {providerKey === "ytclip" && (
+          {signupUrl && (
             <div className="flex items-start gap-3 p-3 rounded-[var(--radius-sm)] bg-[var(--color-accent-light)] border border-[var(--color-accent)]/30">
               <Sparkles className="w-4 h-4 text-[var(--color-accent)] shrink-0 mt-0.5" />
               <div className="text-xs text-[var(--color-text-secondary)] space-y-1">
-                <p className="font-medium text-[var(--color-text-primary)]">
-                  YT CLIP AI is the recommended provider.
-                </p>
                 <p>
                   Don't have an account yet? Get your API key at{" "}
                   <button
                     type="button"
-                    onClick={() => openUrl("https://ai.ytclip.org")}
+                    onClick={() => openUrl(signupUrl)}
                     className="inline-flex items-center gap-1 text-[var(--color-accent)] font-medium hover:underline cursor-pointer"
                   >
-                    ai.ytclip.org
+                    {signupLabel(signupUrl)}
                     <ExternalLink className="w-3 h-3" />
                   </button>
                 </p>
@@ -211,7 +213,7 @@ function AIProviderEditor({ settings, onSave }: AIProviderEditorProps) {
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder={selectedPreset.apiKeyFormat}
+              placeholder={selectedPreset.apiKeyFormat ?? "Your API key"}
             />
           </div>
 
@@ -256,7 +258,9 @@ function AIProviderEditor({ settings, onSave }: AIProviderEditorProps) {
               className="w-full min-h-[180px] px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg-input)] text-sm text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-border-focus)] resize-y"
             />
             <p className="text-xs text-[var(--color-text-muted)]">
-              Available placeholders: {"{num_clips}"}, {"{video_context}"}, {"{transcript}"}
+              Available placeholders: {"{num_clips}"}, {"{video_context}"},{" "}
+              {"{transcript}"}, {"{user_direction}"}. Leave {"{user_direction}"} out and
+              any direction typed on the Create page is appended at the end instead.
             </p>
           </div>
         </CardContent>

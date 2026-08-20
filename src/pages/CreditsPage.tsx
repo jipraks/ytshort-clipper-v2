@@ -25,7 +25,7 @@ const LIBRARIES: LibraryInfo[] = [
   },
   {
     name: "yt-dlp",
-    version: "2026.06.09",
+    version: "2026.08.19",
     description: "YouTube video and subtitle downloading",
     license: "Unlicense (Public Domain)",
     url: "https://github.com/yt-dlp/yt-dlp",
